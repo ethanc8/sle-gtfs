@@ -194,6 +194,7 @@ excluded_connection_stations = [
     "South Norwalk",
     "Greenwich",
     "Harlem 125th St",
+    "Harlem 125th Street",  # some PDFs spell it out in full
     "Grand Central Terminal",
 ]
 
@@ -364,3 +365,35 @@ type = "standing"
 day_type = "weekend"
 start_date = "2026-11-16"
 end_date = "2027-11-15"
+
+# CTrail re-issued the identical Nov-16 schedule under yet another template
+# (CTrail-Shore-Line-East-Schedule_November-16_v4.pdf -- 4 pages instead of
+# 2, each day-type's 4 section tables now split across two pages with the
+# day-type header re-printed atop each; see UPDATING.md section 5 and
+# llm_notes/SPEC.md section 17 for what that required). Extraction confirms
+# it's byte-identical (times and tracks) to the 20261116-weekday/weekend
+# revisions above, so it is NOT added as its own revision -- it's used only
+# as a regression-test cross-check (test_pdf_extract.py's
+# test_november_16_v4_matches_existing_revision) that the two independently
+# -templated PDFs for the same effective date agree, the same free-
+# cross-check idea the sibling MARC project's lessons doc recommends.
+# `sources/CTrail-Shore-Line-East-Schedule_November-16_v4.pdf` stays in
+# sources/ for that test; config.toml has no revision entry for it.
+
+# "CTrail-Shore-Line-East-Schedule_December-25-and-January-1.pdf" -- a
+# holiday weekend/holiday-pattern exception for Christmas Day 2026 and New
+# Year's Day 2027, both under one PDF/revision (same pattern as
+# `20261024-25-31-01-outage` above: one PDF, multiple dates). Extraction
+# confirms it's byte-identical (times and tracks) to the standing
+# 20261116-weekend revision (which is what's actually in effect on these
+# dates), so no_op=true -- consistent with every CTrail holiday PDF seen so
+# far (MLK, the three Thanksgiving-week PDFs in sources/older_examples/,
+# and this one) reusing the standard weekend pattern rather than a reduced
+# holiday-specific one.
+[[revision]]
+name = "20261225-20270101-outage"
+pdf = "CTrail-Shore-Line-East-Schedule_December-25-and-January-1.pdf"
+type = "exception"
+day_type = "weekend"
+dates = ["2026-12-25", "2027-01-01"]
+no_op = true

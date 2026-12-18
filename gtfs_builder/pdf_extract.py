@@ -68,7 +68,15 @@ DAY_TYPE_PREFIXES = (
 # "SLE THRU 1633") -- so classification strips all whitespace first and
 # matches against a space-free pattern, rather than relying on there being
 # exactly one space between tokens.
-COLUMN_HEADER_RE = re.compile(r"^(SLETHRU|SLE|AMTK|MNR)(\d+\*?)")
+# The trailing `\**` (outside the captured group) absorbs a footnote-
+# reference marker some PDFs attach directly to the train number in the
+# header cell (observed as both one asterisk, e.g. AMTK "93*", and two,
+# e.g. SLE "1693**" referencing a different footnote) -- it's not part of
+# the actual train number and must not end up in trip_short_name, or the
+# same physical trip gets a different ID depending on which PDF printed it
+# (confirmed: this caused "1693" and "1693*" to be treated as different
+# trips when comparing two PDFs for the same schedule).
+COLUMN_HEADER_RE = re.compile(r"^(SLETHRU|SLE|AMTK|MNR)(\d+)\**")
 TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})\s*([AP])$")
 # A single digit, not a run of digits: the badge's arrow glyph is frequently
 # misread by tesseract as an extra trailing digit directly butted up against
@@ -163,10 +171,16 @@ def page_blocks(page) -> list[dict]:
     return blocks
 
 
-def find_block(pdf, day_type: str) -> tuple[object, dict]:
-    """The (page, block) for the first block on any page matching day_type.
-    Raises if none or more than one page matches -- ambiguous input should
-    fail loudly rather than silently pick one."""
+def find_blocks(pdf, day_type: str) -> list[tuple[object, dict]]:
+    """Every (page, block) matching day_type. Usually exactly one -- but
+    some PDFs (e.g. CTrail-Shore-Line-East-Schedule_November-16_v4.pdf)
+    split one day-type's 4 section tables across two pages, re-printing
+    the same day-type header atop each (one page gets "TO NEW HAVEN" +
+    "CONNECTIONS TO NEW YORK (DEPARTING)", the other gets the remaining two
+    tables) rather than keeping every section for a day-type on one page.
+    Raises only if NO page matches -- ambiguous input should fail loudly,
+    but multiple matches are the expected shape for those PDFs; see
+    `extract_blocks`, which merges them."""
     matches = []
     for page in pdf.pages:
         for block in page_blocks(page):
@@ -174,10 +188,7 @@ def find_block(pdf, day_type: str) -> tuple[object, dict]:
                 matches.append((page, block))
     if not matches:
         raise ValueError(f"no {day_type!r} block found in {pdf.stream.name}")
-    if len(matches) > 1:
-        tops = [b["header_text"] for _, b in matches]
-        raise ValueError(f"multiple {day_type!r} blocks found in {pdf.stream.name}: {tops}")
-    return matches[0]
+    return matches
 
 
 def classify_columns(grid: pdf_grid.Grid) -> dict[int, tuple[str, str]]:
@@ -265,12 +276,24 @@ def ocr_track_badge(page, img: dict) -> int:
 
 def row_track_badges(page, grid: pdf_grid.Grid, row: int) -> list[tuple[int, int]]:
     """[(column_index, track_number), ...] ascending by column, for every
-    track badge image whose vertical position falls in this row's band."""
+    track badge image whose vertical position falls in this row's band.
+
+    Column attribution uses the badge's horizontal CENTER, not its left
+    edge (`x0`): a badge meant for a blank spacer column can have its left
+    edge land a point or two inside the *previous* (real, trip-bearing)
+    column's boundary while the rest of its width sits in the spacer --
+    observed on a PDF where this miscounted a station's own label value as
+    a change starting one trip earlier than the PDF actually shows,
+    because the mis-attributed badge's real column was a trip column, not
+    a spacer, so the propagation in `track_for_columns` picked it up as if
+    it were a deliberate per-trip override. The center is a much better
+    estimate of which column the badge actually belongs to than either
+    edge alone."""
     y0, y1 = grid.rows[row], grid.rows[row + 1]
     badges = []
     for img in page.images:
         if y0 <= img["top"] < y1:
-            col = grid.column_of(img["x0"])
+            col = grid.column_of((img["x0"] + img["x1"]) / 2)
             badges.append((col, ocr_track_badge(page, img)))
     badges.sort()
     return badges
@@ -377,10 +400,22 @@ def extract_table(page, y0: float, y1: float, stops: dict[str, str], excluded: s
     return result
 
 
-def extract_block(page, block: dict, stops: dict[str, str], excluded: set[str]) -> dict:
+def extract_blocks(
+    matches: list[tuple[object, dict]], stops: dict[str, str], excluded: set[str]
+) -> dict:
+    """Merge extraction across every (page, block) matching one day_type --
+    see `find_blocks`. Raises if the same section table shows up in more
+    than one block, which would mean two blocks that shouldn't have been
+    treated as the same day-type got merged."""
     tables = {}
-    for name, (y0, y1) in block["tables"].items():
-        tables[name] = extract_table(page, y0, y1, stops, excluded)
+    for page, block in matches:
+        for name, (y0, y1) in block["tables"].items():
+            if name in tables:
+                raise ValueError(
+                    f"section {name!r} found in more than one block for this day_type -- "
+                    f"find_blocks matched blocks that shouldn't have been merged"
+                )
+            tables[name] = extract_table(page, y0, y1, stops, excluded)
     return tables
 
 
@@ -461,8 +496,8 @@ def extract_revision(pdf_path: Path, day_type: str, config: dict) -> list[dict]:
     stops = stop_lookup(config)
     excluded = set(config["extraction"]["excluded_connection_stations"])
     with pdfplumber.open(pdf_path) as pdf:
-        page, block = find_block(pdf, day_type)
-        tables = extract_block(page, block, stops, excluded)
+        matches = find_blocks(pdf, day_type)
+        tables = extract_blocks(matches, stops, excluded)
 
     all_trips = []
     all_trips += build_trips(tables, 1, "TO NEW HAVEN", "CONNECTIONS TO NEW YORK (DEPARTING)")

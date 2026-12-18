@@ -116,6 +116,8 @@ def test_build_end_to_end_is_internally_consistent():
     [
         ("20261010-11-outage", ("20261010", "20261011")),
         ("20261012-outage", ("20261012",)),
+        ("20261024-25-31-01-outage", ("20261024", "20261025", "20261031", "20261101")),
+        ("20261225-20270101-outage", ("20261225", "20270101")),
     ],
 )
 def test_noop_exception_revision_produces_nothing(revision_name, dates):

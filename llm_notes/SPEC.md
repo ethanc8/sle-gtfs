@@ -758,3 +758,98 @@ observed publishing cadence this project has seen so far (a handful of
 revisions within about seven months) argues against taking "yearlong"
 literally without a firmer signal. Confirm or adjust once a superseding
 schedule appears.
+
+## 17. Yet another template, a real column-attribution bug, and two more PDFs
+
+CTrail posted two more PDFs under a new naming scheme (no more `SLE-`
+prefix): `CTrail-Shore-Line-East-Schedule_November-16_v4.pdf` (re-issuing
+the *same* 2026-11-16 schedule already covered by section 16, under a
+fourth template revision — hence "`_v4`") and
+`CTrail-Shore-Line-East-Schedule_December-25-and-January-1.pdf` (a new
+holiday exception). Both needed pipeline changes; neither needed a new
+*standing* revision.
+
+### Section tables split across two pages per day-type
+
+The `_v4` PDF is 4 pages instead of 2: each day-type's 4 section tables
+(`TO NEW HAVEN`, both `CONNECTIONS...` tables, `TO NEW LONDON`) are now
+split two-and-two across a page pair, with the day-type header
+(`MONDAY TO FRIDAY...`/`WEEKEND/HOLIDAY...`) re-printed atop *each* page
+rather than appearing once before all four tables. `find_block`/
+`extract_block` (singular) assumed exactly one page per day-type and raised
+on a second match. Renamed to `find_blocks`/`extract_blocks` (plural): every
+page whose day-type header matches is now collected and merged into one
+`tables` dict (raising only if the same section name shows up twice, which
+would mean two genuinely different blocks got merged by mistake). Pulling
+Only merging section tables that actually share a day-type, rather than
+silently picking one page when more than one matches, is deliberate — see
+`find_blocks`'s docstring.
+
+### Footnote asterisks leaking into `trip_short_name`
+
+This PDF also attaches a footnote-reference marker directly to the train
+number in the header cell — `SLE 1693**` (two asterisks, referencing the
+Old-Saybrook/New-London emergency-ride-home note from section 16) where
+earlier PDFs only ever showed a single asterisk (`AMTK 93*`).
+`COLUMN_HEADER_RE`'s number group only captured one optional trailing `*`,
+so this PDF's "1693" came out of extraction as `trip_short_name = "1693*"`
+— a different ID than the "1693" every other PDF for the same train
+produces. Fixed by moving the asterisk-matching outside the captured group
+and making it `\**` (greedy, uncaptured, zero or more) rather than
+`\*?` inside the group. Caught by a cross-revision fingerprint diff against
+the already-shipped `20261116-weekday` revision for the *identical*
+schedule — exactly the kind of check section 16 established as the right
+way to decide "is this really a difference", not a hand-trimmed column
+diff.
+
+### A real `row_track_badges` column-attribution bug, found by the same diff
+
+After fixing the asterisk issue, the same cross-revision diff still showed
+13 real-looking track mismatches, all at stations that normally carry a
+track badge. Investigating one (`1645`/Guilford: shipped data says track
+`4`, `_v4` extraction said `1`) found the actual bug: `row_track_badges`
+attributed each badge image to a column using only its *left edge*
+(`img["x0"]`) via `grid.column_of`. On this PDF, a badge meant for a blank
+spacer column (the one between `1645` and `1659`) had its left edge land
+~1.4pt inside the *previous*, real, trip-bearing column's boundary, while
+the rest of the badge's ~33pt width sat inside the spacer where it
+belonged. Attributing by left edge alone put the badge in column `1645`
+itself — a real data column, not a spacer — so `track_for_columns`'
+propagation treated it as a deliberate per-trip override starting one trip
+earlier than the PDF actually shows. **Fixed by attributing on the badge's
+horizontal center (`(x0 + x1) / 2`) instead of its left edge.** After this
+fix, both `_v4` day-types' extractions matched the already-shipped
+`20261116-weekday`/`-weekend` revisions with **zero** differences (see
+`test_pdf_extract.py`'s `test_november_16_v4_matches_existing_revision`).
+
+This was re-verified against every existing image-based PDF
+(`20260329-*`, `20261005-*`, `20261010-11-outage`, `20261012-outage`,
+`20261024-25-31-01-outage`) to make sure the attribution change didn't
+regress anything already shipped: most showed zero change, and the two
+that didn't (`20261005-weekend`, `20261012-outage`) showed the *exact same*
+kind of digit-flip already documented in section 15 (tracks flipping
+between two plausible values on a fresh OCR run of the same PDF) — a
+pre-existing, independently-caused nondeterminism, not something this
+attribution fix introduced. The already-promoted files for those revisions
+were left untouched; they'd already been hand-verified against the
+rendered PDF.
+
+### What actually changed, and what didn't
+
+- `_v4`'s schedule is **byte-identical** (times and tracks) to the existing
+  `20261116-weekday`/`20261116-weekend` revisions once both fixes above
+  were in place. No new revision was added for it — see `config.toml`'s
+  comment on `20261116-weekend` for why, and
+  `test_november_16_v4_matches_existing_revision` for the regression test
+  that keeps proving it. The PDF stays in `sources/` purely as that test's
+  fixture.
+- The December 25/January 1 PDF is a real new exception
+  (`20261225-20270101-outage`, dates `2026-12-25` and `2027-01-01`), but
+  — like every CTrail holiday PDF seen so far (MLK, the three
+  Thanksgiving-week PDFs in `sources/older_examples/`, and now this one) —
+  its schedule is byte-identical to the relevant standing weekend revision
+  (`20261116-weekend`, the one actually in effect on those dates), so it's
+  `no_op = true`.
+- `excluded_connection_stations` gained `"Harlem 125th Street"` (spelled
+  out in full) alongside the existing `"Harlem 125th St"` — this PDF uses
+  the full spelling where every earlier one abbreviated it.

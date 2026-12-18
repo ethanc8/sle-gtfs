@@ -37,12 +37,16 @@ OLDER_DIR = SOURCES_DIR / "older_examples"
 EXTRACTED_DIR = REPO_ROOT / "extracted"
 
 
+def load_csv(path: Path) -> list[dict]:
+    with path.open(newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
 def load_promoted(name: str) -> list[dict]:
     """The already-promoted, human-verified extracted/<name>.csv -- the
     deterministic ground truth for a shipped revision, as opposed to
     re-running (nondeterministic) OCR against the source PDF."""
-    with (EXTRACTED_DIR / f"{name}.csv").open(newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+    return load_csv(EXTRACTED_DIR / f"{name}.csv")
 
 
 def fingerprint_rows(rows: list[dict]) -> set[tuple]:
@@ -86,6 +90,27 @@ def test_strip_track_from_label():
     assert X.strip_track_from_label("TRACK 2 Westbrook") == ("Westbrook", 2)
     assert X.strip_track_from_label("Clinton TRACK 2") == ("Clinton", 2)
     assert X.strip_track_from_label("Madison") == ("Madison", None)
+
+
+def test_classify_columns_strips_footnote_asterisks_from_train_number():
+    # "1693**" references a footnote (observed on CTrail-Shore-Line-East-
+    # Schedule_November-16_v4.pdf) -- the asterisks are not part of the
+    # train number and must not end up in trip_short_name, or the same
+    # physical trip gets a different ID depending on which PDF printed it.
+    # AMTK's single-asterisk style ("93*") must be absorbed the same way,
+    # even though AMTK columns are filtered out regardless.
+    grid = SimpleNamespace(
+        num_columns=4,
+        cell=lambda row, col: {
+            1: "SLE 1637",
+            2: "SLE 1693**",
+            3: "AMTK 93*",
+        }.get(col, ""),
+    )
+    assert X.classify_columns(grid) == {
+        1: ("SLE", "1637"),
+        2: ("SLE", "1693"),
+    }
 
 
 def test_row_text_track_badges():
@@ -207,6 +232,33 @@ def test_20261116_times_actually_differ_from_standing(config, standing_name, new
     assert standing_times != new_times
 
 
+@pytest.mark.parametrize(
+    "day_type,existing_name",
+    [("weekday", "20261116-weekday"), ("weekend", "20261116-weekend")],
+)
+def test_november_16_v4_matches_existing_revision(config, day_type, existing_name, tmp_path):
+    """CTrail-Shore-Line-East-Schedule_November-16_v4.pdf re-issues the
+    identical 2026-11-16 schedule under yet another template (4 pages
+    instead of 2, each day-type's section tables split across two pages --
+    see `find_blocks`/`extract_blocks` and llm_notes/SPEC.md section 17).
+    No separate revision exists for it (see config.toml's comment); this is
+    the cross-check confirming that omission is actually safe, comparing
+    against the promoted, human-verified extracted/*.csv rather than a
+    second live extraction (consistent with this module's policy for
+    anything OCR-dependent -- this PDF's tracks are image badges again,
+    not text, unlike the v2 PDF for the same date)."""
+    pdf_path = SOURCES_DIR / "CTrail-Shore-Line-East-Schedule_November-16_v4.pdf"
+    new_trips = X.extract_revision(pdf_path, day_type, config)
+    # round-trip through a real CSV write, the same as a promoted revision's
+    # file: trips_to_rows() gives int direction_id/stop_sequence, while
+    # load_promoted() (like the real pipeline) reads everything back as
+    # strings -- comparing the two directly would spuriously fail on e.g.
+    # 1 != "1" despite identical content.
+    tmp_csv = tmp_path / "v4.csv"
+    X.write_csv(tmp_csv, X.trips_to_rows(new_trips))
+    assert fingerprint_rows(load_csv(tmp_csv)) == fingerprint_rows(load_promoted(existing_name))
+
+
 def test_thru_trip_shares_new_haven_pivot_with_distinct_arrival_departure(config):
     rev = next(r for r in config["revision"] if r["name"] == "20261005-weekday")
     trips = X.extract_revision(SOURCES_DIR / rev["pdf"], "weekday", config)
@@ -246,6 +298,8 @@ def test_extract_older_examples(config, filename, day_type, expected_trip_count,
     [
         ("20261010-11-outage", "20261005-weekend"),
         ("20261012-outage", "20261005-weekday"),
+        ("20261024-25-31-01-outage", "20261005-weekend"),
+        ("20261225-20270101-outage", "20261116-weekend"),
     ],
 )
 def test_noop_outage_matches_standing_schedule_exactly(config, outage_name, standing_name):

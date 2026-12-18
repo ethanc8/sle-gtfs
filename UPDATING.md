@@ -20,7 +20,28 @@ Otherwise the existing `gtfs_builder/pdf_grid.py`/`pdf_extract.py` should
 handle it unchanged — the extraction is driven by searching for known
 section-header text and classifying columns by their header content
 (`SLE`/`SLE THRU` vs `AMTK`/`MNR`), not by hardcoded pixel coordinates, so a
-new PDF using the same template needs zero code changes.
+new PDF using the same template needs zero code changes. "Changed template"
+has so far included: track numbers as raster images vs. real text (both
+handled automatically, no config needed — see section 5), and a day-type's
+4 section tables living on one page vs. split across two (also handled
+automatically, see `find_blocks` — section 17 in SPEC.md). A brand new
+naming scheme (CTrail dropped the `SLE-` filename prefix at one point) is
+cosmetic and needs no action either.
+
+**Before assuming a new PDF needs a new revision, check whether it's
+actually new content at all.** CTrail has re-issued the identical schedule
+under a new template with no content change (section 16/17 in SPEC.md), and
+every holiday-specific PDF seen so far (MLK, Thanksgiving, Christmas/New
+Year's) has turned out to reuse the standard weekend pattern verbatim. If a
+quick extraction + fingerprint diff against the relevant existing revision
+shows zero differences, you have two options: mark it `no_op = true` (the
+established pattern for outage/holiday notices — see section 2 below) if it
+genuinely has its own effective date(s), or skip adding a revision entirely
+and keep the PDF in `sources/` purely as a regression-test fixture
+cross-checking the existing revision (what `_v4`-style re-templated PDFs for
+an *already-covered* date get — see `test_november_16_v4_matches_
+existing_revision` for the pattern). Don't default to assuming new content
+just because the file looks different.
 
 ## 2. Add a `[[revision]]` entry (or several) to `config.toml`
 
@@ -115,7 +136,22 @@ this because the extraction "usually works." Pay particular attention to:
   problem, though — some render "TRACK n" as real text instead of a raster
   image (`pdf_extract.row_text_track_badges`/`strip_track_from_label`
   handle this automatically, no config needed), which is fully
-  deterministic and doesn't need this same scrutiny.
+  deterministic and doesn't need this same scrutiny. For the image-badge
+  case specifically: a badge's column is attributed by its horizontal
+  *center*, not its left edge — a badge meant for one column can have its
+  left edge spill a point or two into the previous column's boundary while
+  most of its width sits where it belongs (see SPEC.md section 17). If a
+  future PDF's badges are positioned differently again and this stops
+  working, a cross-revision fingerprint diff (same technique) is what will
+  surface it — it already has, twice.
+- A train number's header cell can carry a footnote-reference marker glued
+  directly onto the digits (`"1693**"`, not just AMTK's single-asterisk
+  `"93*"`) — `COLUMN_HEADER_RE` strips any number of trailing asterisks
+  before they become part of `trip_short_name`. If a future PDF uses some
+  other footnote-marker character (a dagger, a superscript letter), extend
+  that regex rather than letting it leak into the ID; the same trip number
+  must extract identically regardless of which PDF printed it, or a
+  cross-revision diff will report phantom differences.
 - **Deciding whether a revision is a no-op (or exactly how it differs) by
   manually diffing two `extracted/*.csv` files is an easy way to fool
   yourself** — a `cut`/`diff` with a hand-picked column list silently
