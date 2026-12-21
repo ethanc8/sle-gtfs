@@ -41,6 +41,25 @@ jobs:
       - name: Build and validate GTFS feed
         run: make all
 
+      - name: Build pfaedle-rs
+        run: |
+          git clone --depth 1 https://github.com/catenarytransit/pfaedle-rs "$RUNNER_TEMP/pfaedle-rs"
+          cargo build --release --manifest-path "$RUNNER_TEMP/pfaedle-rs/Cargo.toml"
+
+      - name: Download OSM rail extract
+        run: |
+          wget -q https://github.com/catenarytransit/osm-filter/releases/download/latest/railonly-us-latest.osm.pbf -O "$RUNNER_TEMP/osm.pbf"
+          ls -lh "$RUNNER_TEMP/osm.pbf"
+
+      - name: Add shapes with pfaedle-rs
+        run: |
+          mkdir build/pfaedled
+          cp build/gtfs/*.txt build/pfaedled/
+          "$RUNNER_TEMP/pfaedle-rs/target/release/pfaedle-rs" -g build/pfaedled -o "$RUNNER_TEMP/osm.pbf" --mots rail --write-colors
+          test -s build/pfaedled/shapes.txt
+          rm -f build/sle-gtfs.zip
+          (cd build/pfaedled && zip -9 -r ../sle-gtfs.zip .)
+
       - name: Set release tag
         id: tag
         run: |
@@ -56,7 +75,8 @@ jobs:
           body: |
             Unofficial CTrail Shore Line East GTFS feed, effective
             ${{ steps.dates.outputs.start }} through ${{ steps.dates.outputs.end }},
-            built from the PDFs in `sources/` at commit ${{ github.sha }}.
+            built from the PDFs in `sources/` at commit ${{ github.sha }},
+            with shapes added by pfaedle-rs from OpenStreetMap data.
 
             See llm_notes/SPEC.md for how this feed was built and its known limitations.
           files: build/sle-gtfs.zip
